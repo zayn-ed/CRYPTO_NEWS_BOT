@@ -283,4 +283,4 @@ def fetch_analyze_and_send():
 
 
 if __name__ == "__main__":
-    fetch_analyze_and_send()
+    fetch_analyze_and_send()    git status
