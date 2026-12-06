@@ -1,0 +1,7 @@
+feedparser
+google-genai
+requests
+yfinance
+scikit-learn
+pandas
+numpy
