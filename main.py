@@ -137,7 +137,25 @@ def _normalized_title(title):
     return " ".join(re.sub(r"[\W_]+", " ", title.casefold()).split())
 
 
+def _send_to_discord(message):
+    if not DISCORD_WEBHOOK_URL:
+        raise RuntimeError("DISCORD_WEBHOOK_URL is not configured.")
+
+    chunk_size = 1900
+    chunks = [message[i:i + chunk_size] for i in range(0, len(message), chunk_size)]
+
+    for index, chunk in enumerate(chunks):
+        payload = {"content": f"**Part {index + 1}/{len(chunks)}**\n{chunk}"}
+        response = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=(5, 15))
+        response.raise_for_status()
+        print(f"✅ Part {index + 1}/{len(chunks)} delivered.")
+        time.sleep(1.5)
+
+
 def fetch_analyze_and_send():
+    if not DISCORD_WEBHOOK_URL:
+        raise RuntimeError("DISCORD_WEBHOOK_URL is not configured.")
+
     # 1. Get Bitcoin Price Prediction first
     btc_prediction_section = get_btc_price_prediction()
 
@@ -157,7 +175,8 @@ def fetch_analyze_and_send():
         if getattr(feed, "bozo", False):
             print(f"⚠️ The {source} feed may be malformed: {feed.bozo_exception}")
 
-        for entry in feed.entries[:2]:
+        source_article_count = 0
+        for entry in feed.entries[:50]:
             published = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
             if not published:
                 continue
@@ -168,6 +187,7 @@ def fetch_analyze_and_send():
             if entry_date < time_limit or not title or not link:
                 continue
 
+            source_article_count += 1
             key = _normalized_title(title)
             article = articles_by_title.get(key)
             if article is None:
@@ -184,9 +204,18 @@ def fetch_analyze_and_send():
             source_link = (source, link)
             if source_link not in article["sources"]:
                 article["sources"].append(source_link)
+            if source_article_count == 2:
+                break
 
     if not articles_by_title:
         print("No significant news found in the last 24 hours.")
+        full_message = (
+            btc_prediction_section
+            + "## Market News Update\n"
+            + "No recent articles were available from the configured news feeds this run. "
+            + "Check the GitHub Actions logs for feed errors."
+        )
+        _send_to_discord(full_message)
         return
 
     all_news_text = ""
@@ -250,37 +279,18 @@ def fetch_analyze_and_send():
                 time.sleep(wait_time)
             else:
                 print(f"❌ Error communicating with AI: {e}")
-                return
+                raise RuntimeError("Gemini failed to generate the market report.") from e
 
     if not response or not response.text:
         print("❌ Failed to get AI response or received empty report. Skipping delivery.")
-        return
+        raise RuntimeError("Gemini returned no market report.")
 
     # Combine: BTC Prediction (Top) + AI News Analysis (Middle) + Source Links (Bottom)
     full_message = btc_prediction_section + response.text + links_section
     print("Sending detailed report to Discord...")
-
-    chunk_size = 1900
-    chunks = [full_message[i:i + chunk_size] for i in range(0, len(full_message), chunk_size)]
-    all_delivered = True
-
-    for index, chunk in enumerate(chunks):
-        payload = {"content": f"**Part {index + 1}/{len(chunks)}**\n{chunk}"}
-        try:
-            post_res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=(5, 15))
-            post_res.raise_for_status()
-            print(f"✅ Part {index + 1}/{len(chunks)} delivered.")
-        except requests.RequestException as e:
-            all_delivered = False
-            print(f"❌ Failed to send Part {index + 1}/{len(chunks)}: {e}")
-
-        time.sleep(1.5)
-
-    if all_delivered:
-        print("✅ Detailed report successfully delivered to Discord!")
-    else:
-        print("⚠️ The report was not fully delivered to Discord.")
+    _send_to_discord(full_message)
+    print("✅ Detailed report successfully delivered to Discord!")
 
 
 if __name__ == "__main__":
-    fetch_analyze_and_send()    git status
+    fetch_analyze_and_send()
