@@ -127,6 +127,8 @@ def _normalized_title(title):
 
 
 def fetch_analyze_and_send():
+    if not DISCORD_WEBHOOK_URL:
+        raise RuntimeError("DISCORD_WEBHOOK_URL is missing")
     btc_prediction_data = get_btc_price_prediction()
     today_date = datetime.now().strftime("%B %d, %Y")
 
@@ -172,8 +174,7 @@ def fetch_analyze_and_send():
                 article["sources"].append(source_link)
 
     if not articles_by_title:
-        print("No significant news found in the last 24 hours.")
-        return
+        raise RuntimeError("No readable news found in the last 24 hours.")
 
     all_news_text = ""
     links_section = "## 🔗 Source Links by Story\n\n"
@@ -237,34 +238,69 @@ Supplied News Data:
 {all_news_text}
 """
 
-    max_retries = 3
-    response = None
+    report_text = None
+    models = list(dict.fromkeys(m.strip() for m in os.environ.get(
+        "GEMINI_MODELS", "gemini-4-hydrogen"
+    ).split(",") if m.strip()))
 
-    for attempt in range(max_retries):
-        try:
-            response = client.models.generate_content(
-                model='gemini-4-hydrogen',
-                contents=prompt
-            )
+    # Discover compatible Flash models using the existing API key.
+    # Listing models does not establish free-tier eligibility or remaining quota.
+    try:
+        available = []
+        for item in client.models.list():
+            name = (item.name or "").removeprefix("models/")
+            actions = item.supported_actions or []
+            if (name.startswith("gemini-") and "flash" in name
+                    and not any(x in name for x in ("image", "audio", "tts", "live", "robotics"))
+                    and "generateContent" in actions):
+                available.append(name)
+        models = list(dict.fromkeys(models + sorted(available, key=lambda n: ("lite" not in n, n))))
+    except Exception as e:
+        print(f"Model discovery unavailable: {type(e).__name__}")
+
+    for model_name in models[:8]:
+        for attempt in range(3):
+            try:
+                response = client.models.generate_content(
+                    model=model_name, contents=prompt
+                )
+                report_text = response.text
+                if report_text and report_text.strip():
+                    break
+            except Exception as e:
+                status = getattr(e, "code", None)
+                message = str(e)
+                print(f"AI error: {model_name}: {status} {type(e).__name__}")
+                if "429" in message or "RESOURCE_EXHAUSTED" in message:
+                    print("Quota or rate limit reached; skipping retries for this model.")
+                    break
+                if "503" in message or "UNAVAILABLE" in message:
+                    if attempt < 2:
+                        time.sleep(15 * (2 ** attempt))
+                    continue
+                break
+        if report_text and report_text.strip():
             break
-        except Exception as e:
-            if "503" in str(e) or "UNAVAILABLE" in str(e):
-                wait_time = 5 * (attempt + 1)
-                print(f"⚠️ Google API is busy. Retrying in {wait_time} seconds...")
-                time.sleep(wait_time)
-            else:
-                print(f"❌ Error communicating with AI: {e}")
-                return
 
-    if not response or not response.text:
-        print("❌ Failed to get AI response. Skipping delivery.")
-        return
+    if not report_text or not report_text.strip():
+        print("AI unavailable; delivering raw news instead.")
+        report_text = f"# Market News — {today_date}\n\nAI summary unavailable. Raw feed headlines and summaries follow.\n\n"
+        report_text += all_news_text
 
     # Clean line-by-line chunking (never splits words or links in half)
     def make_chunks(text, limit=1900):
         chunks = []
         current = ""
         for line in text.splitlines(keepends=True):
+            while len(line) > limit:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                cut = line.rfind(" ", 0, limit)
+                if cut <= 0:
+                    cut = limit
+                chunks.append(line[:cut])
+                line = line[cut:]
             if len(current) + len(line) > limit:
                 if current:
                     chunks.append(current)
@@ -276,7 +312,7 @@ Supplied News Data:
         return chunks
 
     # Report chunks first, then Links chunks strictly at the end
-    report_chunks = make_chunks(response.text)
+    report_chunks = make_chunks(report_text)
     links_chunks = make_chunks(links_section)
 
     all_chunks = report_chunks + links_chunks
@@ -288,7 +324,8 @@ Supplied News Data:
     for index, chunk in enumerate(all_chunks):
         payload = {
             "content": f"**Part {index + 1}/{total_parts}**\n{chunk}",
-            "flags": 4  # Suppresses all giant link/image embeds on Discord
+            "flags": 4,  # Suppresses link embeds
+            "allowed_mentions": {"parse": []}
         }
         try:
             post_res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=(5, 15))
@@ -296,14 +333,14 @@ Supplied News Data:
             print(f"✅ Part {index + 1}/{total_parts} delivered.")
         except requests.RequestException as e:
             all_delivered = False
-            print(f"❌ Failed to send Part {index + 1}/{total_parts}: {e}")
+            print(f"❌ Failed to send Part {index + 1}/{total_parts}: {type(e).__name__}, HTTP {getattr(e.response, 'status_code', None)}")
 
         time.sleep(1.5)
 
     if all_delivered:
         print("✅ Detailed report successfully delivered to Discord!")
     else:
-        print("⚠️ The report was not fully delivered to Discord.")
+        raise RuntimeError("The report was not fully delivered to Discord.")
 
 
 if __name__ == "__main__":
