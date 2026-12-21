@@ -2,8 +2,8 @@ name: Crypto Market AI Bot
 
 on:
   schedule:
-    - cron: '0 */6 * * *' # یہ ہر 6 گھنٹے بعد سکرپٹ کو چلائے گا
-  workflow_dispatch: # اس سے آپ بٹن دبا کر بھی ٹیسٹ کر سکتے ہیں
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
 
 jobs:
   run-bot:
@@ -11,17 +11,18 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-        
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: '3.10'
-          
+
       - name: Install dependencies
         run: pip install feedparser google-genai requests numpy pandas yfinance scikit-learn
-        
+
       - name: Run script
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_MODELS: "gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
         run: python main.py
